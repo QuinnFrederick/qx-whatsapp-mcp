@@ -104,7 +104,7 @@ def test_bridge_post_helpers_include_auth_headers(monkeypatch, tmp_path, func_na
     resolved_args = tuple(str(media_file) if arg == "FILE" else arg for arg in args)
     monkeypatch.setenv("WHATSAPP_BRIDGE_TOKEN", "env-token")
 
-    def fake_post(url, json, headers=None):
+    def fake_post(url, json, headers=None, **kwargs):
         calls.append({"url": url, "json": json, "headers": headers})
         return DummyResponse()
 

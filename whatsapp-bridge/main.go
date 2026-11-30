@@ -214,6 +214,14 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	if err := ensureColumn(db, "messages", "quoted_message_id", "TEXT"); err != nil {
 		return fmt.Errorf("failed to ensure messages.quoted_message_id column: %w", err)
 	}
+	// Media retry bookkeeping (see media_retry.go): lets a batch resume without
+	// asking the phone again for files already fetched or reported NOT_FOUND.
+	if err := ensureColumn(db, "messages", "media_retry_status", "TEXT"); err != nil {
+		return fmt.Errorf("failed to ensure messages.media_retry_status column: %w", err)
+	}
+	if err := ensureColumn(db, "messages", "media_retry_at", "TIMESTAMP"); err != nil {
+		return fmt.Errorf("failed to ensure messages.media_retry_at column: %w", err)
+	}
 	return nil
 }
 
@@ -2113,8 +2121,74 @@ func (d *MediaDownloader) GetMediaType() whatsmeow.MediaType {
 	return d.MediaType
 }
 
-// Function to download media from a message
+// downloadMedia downloads the media in a stored message. It is the path the
+// REST API (/api/download, and so the MCP tool) uses: when WhatsApp's CDN link
+// has expired it asks the phone to re-upload the file and waits for the answer
+// (see media_retry.go).
 func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, messageID, chatJID string) (bool, string, string, string, error) {
+	return downloadMediaWithFallback(client, messageStore, messageID, chatJID, true)
+}
+
+// downloadMediaNoRetry is downloadMedia without the media-retry fallback. The
+// automatic download of incoming media uses it, so a bad link on an incoming
+// message never sends a retry receipt nobody asked for.
+func downloadMediaNoRetry(client *whatsmeow.Client, messageStore *MessageStore, messageID, chatJID string) (bool, string, string, string, error) {
+	return downloadMediaWithFallback(client, messageStore, messageID, chatJID, false)
+}
+
+// mediaFileLocation returns the file name and store-relative path a message's
+// media is saved under. Rebuilt from (timestamp, messageID) — must match
+// extractMediaInfo. The message ID disambiguates two messages that arrive in
+// the same second.
+func mediaFileLocation(chatJID, mediaType string, timestamp time.Time, messageID string) (filename, localPath string) {
+	var ext string
+	switch mediaType {
+	case "image":
+		ext = ".jpg"
+	case "video":
+		ext = ".mp4"
+	case "audio":
+		ext = ".ogg"
+	case "sticker":
+		ext = ".webp"
+	case "document":
+		ext = ""
+	default:
+		ext = ""
+	}
+	filename = fmt.Sprintf("%s_%s_%s%s", mediaType, timestamp.Format("20060102_150405"), messageID, ext)
+	chatDir := fmt.Sprintf("store/%s", strings.ReplaceAll(chatJID, ":", "_"))
+	return filename, fmt.Sprintf("%s/%s", chatDir, filename)
+}
+
+// whatsmeowMediaType maps the stored media_type column to whatsmeow's type,
+// which picks the HKDF info string used to decrypt the file.
+func whatsmeowMediaType(mediaType string) (whatsmeow.MediaType, error) {
+	switch mediaType {
+	case "image":
+		return whatsmeow.MediaImage, nil
+	case "video":
+		return whatsmeow.MediaVideo, nil
+	case "audio":
+		return whatsmeow.MediaAudio, nil
+	case "document":
+		return whatsmeow.MediaDocument, nil
+	case "sticker":
+		// whatsmeow derives sticker decryption keys from the image HKDF info string
+		// (see download.go: classToMediaType maps "StickerMessage" -> MediaImage).
+		return whatsmeow.MediaImage, nil
+	default:
+		return "", fmt.Errorf("unsupported media type: %s", mediaType)
+	}
+}
+
+// downloadMediaDirect is the plain CDN download. A variable so tests can stand
+// in for WhatsApp's media servers.
+var downloadMediaDirect = func(ctx context.Context, client *whatsmeow.Client, d *MediaDownloader) ([]byte, error) {
+	return client.Download(ctx, d)
+}
+
+func downloadMediaWithFallback(client *whatsmeow.Client, messageStore *MessageStore, messageID, chatJID string, allowRetry bool) (bool, string, string, string, error) {
 	// Query the database for the message including timestamp
 	var mediaType, url string
 	var mediaKey, fileSHA256, fileEncSHA256 []byte
@@ -2137,35 +2211,12 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 		return false, "", "", "", fmt.Errorf("not a media message")
 	}
 
-	// Rebuild filename from (timestamp, messageID) — must match extractMediaInfo.
-	// The message ID disambiguates two messages that arrive in the same second.
-	var ext string
-	switch mediaType {
-	case "image":
-		ext = ".jpg"
-	case "video":
-		ext = ".mp4"
-	case "audio":
-		ext = ".ogg"
-	case "sticker":
-		ext = ".webp"
-	case "document":
-		ext = ""
-	default:
-		ext = ""
-	}
-	filename := fmt.Sprintf("%s_%s_%s%s", mediaType, timestamp.Format("20060102_150405"), messageID, ext)
-
-	// First, check if we already have this file
-	chatDir := fmt.Sprintf("store/%s", strings.ReplaceAll(chatJID, ":", "_"))
+	filename, localPath := mediaFileLocation(chatJID, mediaType, timestamp, messageID)
 
 	// Create directory for the chat if it doesn't exist
-	if err := os.MkdirAll(chatDir, 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(localPath), 0755); err != nil {
 		return false, "", "", "", fmt.Errorf("failed to create chat directory: %v", err)
 	}
-
-	// Generate a local path for the file
-	localPath := fmt.Sprintf("%s/%s", chatDir, filename)
 
 	// Get absolute path
 	absPath, err := filepath.Abs(localPath)
@@ -2191,22 +2242,9 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	directPath := extractDirectPathFromURL(url)
 
 	// Create a downloader that implements DownloadableMessage
-	var waMediaType whatsmeow.MediaType
-	switch mediaType {
-	case "image":
-		waMediaType = whatsmeow.MediaImage
-	case "video":
-		waMediaType = whatsmeow.MediaVideo
-	case "audio":
-		waMediaType = whatsmeow.MediaAudio
-	case "document":
-		waMediaType = whatsmeow.MediaDocument
-	case "sticker":
-		// whatsmeow derives sticker decryption keys from the image HKDF info string
-		// (see download.go: classToMediaType maps "StickerMessage" -> MediaImage).
-		waMediaType = whatsmeow.MediaImage
-	default:
-		return false, "", "", "", fmt.Errorf("unsupported media type: %s", mediaType)
+	waMediaType, err := whatsmeowMediaType(mediaType)
+	if err != nil {
+		return false, "", "", "", err
 	}
 
 	downloader := &MediaDownloader{
@@ -2220,9 +2258,21 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	}
 
 	// Download the media using whatsmeow client
-	mediaData, err := client.Download(context.Background(), downloader)
+	mediaData, err := downloadMediaDirect(context.Background(), client, downloader)
 	if err != nil {
-		return false, "", "", "", fmt.Errorf("failed to download media: %v", err)
+		if !allowRetry || !isExpiredMediaLinkError(err) {
+			return false, "", "", "", fmt.Errorf("failed to download media: %v", err)
+		}
+		// The CDN link has expired: ask the phone to upload the file again.
+		fmt.Printf("Media link for %s expired (%v); asking the phone to re-upload it\n", messageID, err)
+		outcome, retryErr := requestAndAwaitMediaRetry(context.Background(), client, messageStore, messageID, chatJID, mediaRetryWaitTimeout)
+		if retryErr != nil {
+			return false, "", "", "", retryErr
+		}
+		if outcome.Status != mediaRetryResultDownloaded {
+			return false, "", "", "", fmt.Errorf("download link expired and the phone could not re-upload the file: %s", outcome.Reason)
+		}
+		return true, mediaType, outcome.Filename, outcome.Path, nil
 	}
 
 	// Save the downloaded media to file
@@ -2236,7 +2286,8 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 
 // downloadMediaForMessage allows message-handling tests to verify whether a
 // download blocks event processing without changing production behavior.
-var downloadMediaForMessage = downloadMedia
+// Automatic downloads never fall back to a media retry (see downloadMediaNoRetry).
+var downloadMediaForMessage = downloadMediaNoRetry
 
 // Extract direct path from a WhatsApp media URL
 func extractDirectPathFromURL(url string) string {
@@ -2279,6 +2330,9 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 
 	// Slow-send jobs (fork addition, see send_jobs.go)
 	registerSendJobRoutes(mux, auth, activeSendJobs)
+
+	// Media retry for expired download links (fork addition, see media_retry.go)
+	registerMediaRetryRoutes(mux, auth, client, messageStore)
 
 	// Health check endpoint
 	mux.HandleFunc("/api/health", auth(func(w http.ResponseWriter, r *http.Request) {
@@ -2558,6 +2612,10 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 
 		// Log download request for debugging
 		fmt.Printf("📥 Download request: message_id=%s chat_jid=%s\n", req.MessageID, req.ChatJID)
+
+		// An expired link makes downloadMedia wait up to mediaRetryWaitTimeout
+		// for the phone, which is longer than the server's WriteTimeout.
+		extendWriteDeadline(w, mediaRetryWaitTimeout+mediaRetryAnsweredGrace+mediaRetryDeadlineSlack)
 
 		// Download the media
 		success, mediaType, filename, path, err := downloadMedia(client, messageStore, req.MessageID, req.ChatJID)
@@ -2863,6 +2921,10 @@ func main() {
 		case *events.HistorySync:
 			// Process history sync events
 			handleHistorySync(client, messageStore, v, logger)
+
+		case *events.MediaRetry:
+			// The phone's answer to a media retry receipt (see media_retry.go).
+			handleMediaRetryEvent(client, messageStore, v, logger)
 
 		case *events.Receipt:
 			// Persist read state so consumers can distinguish genuine unread

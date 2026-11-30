@@ -531,15 +531,19 @@ def download_media(message_id: str, chat_jid: str) -> dict[str, Any]:
         message_id: The ID of the message containing the media
         chat_jid: The JID of the chat containing the message
 
+    If WhatsApp's download link has expired, the bridge asks your phone to upload the file
+    again and waits up to a minute for it, so this can take a while. The phone must be online
+    and still have the file; on failure the message says why (for example NOT_FOUND when the
+    phone no longer has it).
+
     Returns:
         A dictionary containing success status, a status message, and the file path if successful
     """
-    file_path = whatsapp_download_media(message_id, chat_jid)
+    result = whatsapp_download_media(message_id, chat_jid)
 
-    if file_path:
-        return {"success": True, "message": "Media downloaded successfully", "file_path": file_path}
-    else:
-        return {"success": False, "message": "Failed to download media"}
+    if result.get("success"):
+        return {"success": True, "message": "Media downloaded successfully", "file_path": result["path"]}
+    return {"success": False, "message": result.get("message", "Failed to download media")}
 
 
 @mcp.tool()

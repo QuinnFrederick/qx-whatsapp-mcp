@@ -142,6 +142,7 @@ When adding a new env var: document it here, in `README.md`, and in `.env.exampl
 | Group management / profile pictures (fork, see `FORK.md`) | `whatsapp-bridge/groups.go`, tools in `whatsapp-mcp-server/main.py` |
 | Slow-send jobs (fork, see `FORK.md`) | `whatsapp-bridge/send_jobs.go`, tools in `whatsapp-mcp-server/main.py` |
 | People list / events (fork, see `FORK.md`) | `whatsapp-mcp-server/people.py`, tools in `whatsapp-mcp-server/main.py` |
+| Media retry for expired download links (fork, see `FORK.md`) | `whatsapp-bridge/media_retry.go` |
 | Change CI behavior | `.github/workflows/*.yml` |
 | Change release behavior | `release-please-config.json`, `.release-please-manifest.json` |
 

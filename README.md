@@ -384,7 +384,8 @@ Converted audio is sent through the same media-path confinement as
 
 #### `download_media`
 
-Download media from a received message.
+Download media from a received message. If WhatsApp's download link has expired, the bridge
+asks your phone to upload the file again and waits up to a minute (fork; see `FORK.md`).
 
 **Parameters:**
 

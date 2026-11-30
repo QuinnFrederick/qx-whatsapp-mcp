@@ -1255,44 +1255,23 @@ def mark_messages_read(
         return False, f"Unexpected error: {str(e)}"
 
 
-def download_media(message_id: str, chat_jid: str) -> str | None:
-    """Download media from a message and return the local file path.
+# The bridge waits up to 60s for the phone when a media link has expired and it
+# asks for a re-upload (whatsapp-bridge/media_retry.go), so the client waits a
+# little longer than that.
+DOWNLOAD_MEDIA_TIMEOUT_S = 75
 
-    Args:
-        message_id: The ID of the message containing the media
-        chat_jid: The JID of the chat containing the message
 
-    Returns:
-        The local file path if download was successful, None otherwise
+def download_media(message_id: str, chat_jid: str, timeout: float = DOWNLOAD_MEDIA_TIMEOUT_S) -> dict[str, Any]:
+    """Ask the bridge to download a message's media.
+
+    Returns a dict with ``success``, ``message`` and, on success, ``path``. On
+    failure ``message`` is the bridge's own error text, unchanged (for example
+    "retry requested, phone has not answered; is it online?").
     """
-    try:
-        url = f"{WHATSAPP_API_BASE_URL}/download"
-        payload = {"message_id": message_id, "chat_jid": chat_jid}
-
-        response = requests.post(url, json=payload, headers=_bridge_headers())
-
-        if response.status_code == 200:
-            result = response.json()
-            if result.get("success", False):
-                path = result.get("path")
-                print(f"Media downloaded successfully: {path}")
-                return path
-            else:
-                print(f"Download failed: {result.get('message', 'Unknown error')}")
-                return None
-        else:
-            print(f"Error: HTTP {response.status_code} - {response.text}")
-            return None
-
-    except requests.RequestException as e:
-        print(f"Request error: {str(e)}")
-        return None
-    except json.JSONDecodeError:
-        print(f"Error parsing response: {response.text}")
-        return None
-    except Exception as e:
-        print(f"Unexpected error: {str(e)}")
-        return None
+    result = _bridge_post("/download", {"message_id": message_id, "chat_jid": chat_jid}, timeout=timeout)
+    if result.get("success") and not result.get("path"):
+        return {"success": False, "message": result.get("message") or "Bridge returned no file path"}
+    return result
 
 
 # ---------------------------------------------------------------------------

@@ -405,6 +405,13 @@ file or base64; any JPEG, PNG or WebP is cropped and converted for you),
 (`/api/group/*`, `/api/community/*`, `/api/communities`, `/api/profile-picture`), their JSON
 shapes and what WhatsApp does not allow are documented in [`FORK.md`](./FORK.md).
 
+### Polls (fork)
+
+`create_poll` sends a poll (2 to 12 options, single or multiple choice) to a person or group;
+`dry_run=True` checks it without sending. `get_poll_results` counts the latest vote of
+everyone who voted, for polls you sent and polls others posted once the bridge has seen
+them. Details are in [`FORK.md`](./FORK.md#polls).
+
 ### Slow-send jobs (fork)
 
 For invites or announcements to many people, `start_send_job` queues one message per person

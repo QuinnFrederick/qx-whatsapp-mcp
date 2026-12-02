@@ -222,7 +222,8 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	if err := ensureColumn(db, "messages", "media_retry_at", "TIMESTAMP"); err != nil {
 		return fmt.Errorf("failed to ensure messages.media_retry_at column: %w", err)
 	}
-	return nil
+	// Polls and their votes (see polls.go).
+	return ensurePollSchema(db)
 }
 
 func ensureColumn(db *sql.DB, tableName, columnName, columnSpec string) error {
@@ -1170,6 +1171,8 @@ func applyChatEphemeralSettings(msg *waProto.Message, settings ChatEphemeralSett
 		msg.VideoMessage.ContextInfo = mergeEphemeralContextInfo(msg.VideoMessage.GetContextInfo(), settings)
 	case msg.DocumentMessage != nil:
 		msg.DocumentMessage.ContextInfo = mergeEphemeralContextInfo(msg.DocumentMessage.GetContextInfo(), settings)
+	case msg.PollCreationMessage != nil:
+		msg.PollCreationMessage.ContextInfo = mergeEphemeralContextInfo(msg.PollCreationMessage.GetContextInfo(), settings)
 	case msg.Conversation != nil:
 		text := msg.GetConversation()
 		msg.Conversation = nil
@@ -1906,6 +1909,11 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 		return
 	}
 
+	// Polls and votes on them have their own tables (see polls.go).
+	if handlePollMessage(client, messageStore, msg, chatJID, sender, msgTimestamp, logger) {
+		return
+	}
+
 	// Extract text content
 	content := extractTextContent(msg.Message)
 
@@ -2333,6 +2341,9 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 
 	// Media retry for expired download links (fork addition, see media_retry.go)
 	registerMediaRetryRoutes(mux, auth, client, messageStore)
+
+	// Polls (fork addition, see polls.go)
+	registerPollRoutes(mux, auth, client, messageStore)
 
 	// Health check endpoint
 	mux.HandleFunc("/api/health", auth(func(w http.ResponseWriter, r *http.Request) {
@@ -3506,8 +3517,10 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 				// Log the message content for debugging
 				logger.Infof("Message content: %v, Media Type: %v", content, mediaType)
 
+				poll := pollCreationOf(msg.Message.Message)
+
 				// Skip messages with no content and no media
-				if content == "" && mediaType == "" {
+				if content == "" && mediaType == "" && poll == nil {
 					continue
 				}
 
@@ -3554,6 +3567,21 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					continue
 				}
 				msgTimestamp := time.Unix(int64(ts), 0)
+
+				if poll != nil {
+					storeHistoryPoll(client, messageStore, chatJID, storedPoll{
+						MessageID:       msgID,
+						ChatJID:         chatJID,
+						Sender:          sender,
+						Question:        poll.GetName(),
+						Options:         pollOptionNames(poll),
+						SelectableCount: poll.GetSelectableOptionsCount(),
+						Timestamp:       msgTimestamp,
+						IsFromMe:        isFromMe,
+					}, msg.Message.GetPollUpdates(), logger)
+					syncedCount++
+					continue
+				}
 
 				err = messageStore.StoreMessage(
 					msgID,

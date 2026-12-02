@@ -3,8 +3,9 @@
 **qx-whatsapp-mcp** is a fork of [`verygoodplugins/whatsapp-mcp`](https://github.com/verygoodplugins/whatsapp-mcp)
 that adds WhatsApp **group management**, **communities**, **profile pictures**,
 **slow-send jobs** (one personal message to each of many people, paced like a human), a
-private, encrypted **people list** for event invites and **media retry** (fetching media whose
-WhatsApp download link has expired by asking your phone to upload it again).
+private, encrypted **people list** for event invites, **media retry** (fetching media whose
+WhatsApp download link has expired by asking your phone to upload it again) and **polls**
+(sending them, and counting the votes).
 Everything lives in new files so the diff against upstream stays small:
 
 | Component | File | Upstream touch |
@@ -13,6 +14,7 @@ Everything lives in new files so the diff against upstream stays small:
 | Slow-send jobs | `whatsapp-bridge/send_jobs.go` (+ `send_jobs_test.go`) | one `registerSendJobRoutes(...)` line in `newRESTMux`, plus starting the runner before the REST server and stopping it before `client.Disconnect()` in `main()`; the reconnect loop now stops on its own channel so it can no longer swallow the SIGTERM meant for `main()` |
 | People list | `whatsapp-mcp-server/people.py` (+ `tests/test_people.py`) | none: MCP server only, tools in `main.py` |
 | Media retry | `whatsapp-bridge/media_retry.go` (+ `media_retry_test.go`) | `downloadMedia` falls back to it on a 403/404/410 (path and media-type helpers split out of it); one `registerMediaRetryRoutes(...)` line in `newRESTMux`; one `*events.MediaRetry` case in the event handler; two columns in `ensureMessageStoreSchema`; `download_media` in the MCP server waits 75s and returns the bridge's error text |
+| Polls | `whatsapp-bridge/polls.go` (+ `polls_test.go`) | one `registerPollRoutes(...)` line in `newRESTMux`; one `handlePollMessage` call in `handleMessage` and a poll branch in `handleHistorySync`; two new tables created from `ensureMessageStoreSchema`; a poll case in `applyChatEphemeralSettings`; `create_poll` and `get_poll_results` in the MCP server |
 | Bridge dependency | `golang.org/x/image` (Go team) | WebP decoding and image scaling for group pictures; v0.45.0 is the newest that builds with Go 1.25 |
 | MCP tools | `whatsapp-mcp-server/main.py`, `whatsapp.py` (appended section) | tool definitions and bridge client functions |
 | Tests | `whatsapp-mcp-server/tests/test_groups.py`, `test_send_jobs.py` | + five rows in `test_bridge_auth.py` |
@@ -365,6 +367,33 @@ downloads of incoming media do not fall back to a retry.
 Every request and answer is recorded in `messages.media_retry_status` (`requested`,
 `downloaded`, `timeout`, `NOT_FOUND`, or another failure code) and `media_retry_at`. On success
 the new path is saved to `messages.url`.
+
+### Polls
+
+`create_poll(recipient, question, options, multiple_choice=False, dry_run=False)` sends a poll
+with 2 to 12 options to a person or a group; `multiple_choice=True` lets people pick any
+number of options. `dry_run=True` checks the poll and the recipient and sends nothing (it
+uses local data only, so it never talks to WhatsApp). `get_poll_results(message_id,
+chat_jid="")` returns the question, each option with its vote count and voters, and the
+number of people who voted. Each person's latest vote counts; a vote they took back is not
+counted.
+
+| Endpoint | Body | Notes |
+|---|---|---|
+| `POST /api/poll/create` | `{"recipient", "question", "options": […], "multiple_choice": false, "dry_run": false}` | `recipient` is a phone number or a person, LID or group JID; status, broadcast lists and channels are refused. Options must differ exactly. Returns `{"success", "message", "dry_run", "message_id", "chat_jid", "send_to", "question", "options", "multiple_choice", "selectable_count", "timestamp"}`; `send_to` is the JID the message goes to (the contact's LID once WhatsApp has moved them). |
+
+How votes are read: a vote is encrypted with a key derived from the poll's message secret,
+which whatsmeow keeps for every poll it sends or receives. The bridge decrypts each vote as
+it arrives and keeps the voter's latest selection in `poll_votes`, as SHA-256 hashes of the
+option text (that is how WhatsApp names options in a vote). Polls are kept in `polls`, and
+also appear in `messages` with `media_type` `poll` and the question as content, so
+`list_messages` shows them. Polls and votes that come in through history sync are stored too.
+
+Limits:
+- Votes can only be counted on polls the bridge has seen. A poll sent before the bridge
+  stored polls only counts once history sync brings it in again.
+- Options added to a poll after it was created are not tracked. Votes for them show up as
+  `unmatched_selections`.
 
 ### Group object
 

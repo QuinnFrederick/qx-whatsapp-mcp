@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import os.path
@@ -1852,3 +1853,131 @@ def resume_send_job(job_id: Any, retry_failed: bool = False) -> dict[str, Any]:
 
 def cancel_send_job(job_id: Any) -> dict[str, Any]:
     return _send_job_action(job_id, "cancel")
+
+
+# Polls (fork addition, see FORK.md). The bridge sends polls and stores each
+# voter's latest selection as SHA-256 hashes of the option text, which is how
+# WhatsApp identifies options in a vote; the tally is worked out here from
+# messages.db so reading results never needs the bridge.
+POLL_MIN_OPTIONS = 2
+POLL_MAX_OPTIONS = 12
+CREATE_POLL_TIMEOUT_S = 30
+
+
+def create_poll(
+    recipient: str,
+    question: str,
+    options: list[str],
+    multiple_choice: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Send a poll through the bridge, or check it without sending when dry_run is set."""
+    if not recipient or not recipient.strip():
+        return _failure("Recipient must be provided")
+    if not question or not question.strip():
+        return _failure("Question must be provided")
+    if not isinstance(options, list) or not all(isinstance(o, str) for o in options):
+        return _failure("Options must be a list of strings")
+    if not POLL_MIN_OPTIONS <= len(options) <= POLL_MAX_OPTIONS:
+        return _failure(f"A poll needs {POLL_MIN_OPTIONS} to {POLL_MAX_OPTIONS} options, got {len(options)}")
+    payload = {
+        "recipient": recipient.strip(),
+        "question": question,
+        "options": options,
+        "multiple_choice": bool(multiple_choice),
+        "dry_run": bool(dry_run),
+    }
+    return _bridge_post("/poll/create", payload, timeout=CREATE_POLL_TIMEOUT_S)
+
+
+def _poll_option_hash(option: str) -> str:
+    return hashlib.sha256(option.encode("utf-8")).hexdigest()
+
+
+def get_poll_results(message_id: str, chat_jid: str | None = None, include_names: bool = True) -> dict[str, Any]:
+    """Count the latest vote of every voter on a poll the bridge has stored."""
+    if not message_id or not message_id.strip():
+        return _failure("message_id must be provided")
+    message_id = message_id.strip()
+    chat_jid = (chat_jid or "").strip() or None
+
+    conn = sqlite3.connect(MESSAGES_DB_PATH)
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('polls', 'poll_votes')")
+        if len(cursor.fetchall()) < 2:
+            return _failure("The bridge has not stored any polls yet: it needs to run a build with poll support.")
+
+        query = "SELECT message_id, chat_jid, sender, question, options, selectable_count, timestamp, is_from_me FROM polls WHERE message_id = ?"
+        params: tuple[str, ...] = (message_id,)
+        if chat_jid:
+            query += " AND chat_jid = ?"
+            params = (message_id, chat_jid)
+        cursor.execute(query, params)
+        polls = cursor.fetchall()
+        if len(polls) > 1:
+            return _failure("More than one chat has a poll with this message ID; pass chat_jid as well.")
+        if not polls:
+            cursor.execute("SELECT COUNT(*) FROM poll_votes WHERE poll_message_id = ?", (message_id,))
+            if cursor.fetchone()[0]:
+                return _failure(
+                    "Votes on this poll are stored, but the poll itself is not, so they can't be matched to "
+                    "options. It was probably created before the bridge stored polls."
+                )
+            return _failure(
+                f"No poll with message ID {message_id}. The bridge only knows polls it sent, received or "
+                "synced since poll support was added."
+            )
+
+        poll_id, poll_chat, creator, question, options_json, selectable, created_at, is_from_me = polls[0]
+        options: list[str] = json.loads(options_json)
+        index = {_poll_option_hash(option): i for i, option in enumerate(options)}
+        tally: list[dict[str, Any]] = [{"option": option, "votes": 0, "voters": []} for option in options]
+
+        cursor.execute(
+            "SELECT voter, selected_hashes, vote_timestamp_ms FROM poll_votes "
+            "WHERE poll_message_id = ? AND chat_jid = ? ORDER BY vote_timestamp_ms",
+            (poll_id, poll_chat),
+        )
+        voters = 0
+        unmatched = 0
+        last_vote_ms = 0
+        for voter, hashes_json, vote_ms in cursor.fetchall():
+            hashes = json.loads(hashes_json)
+            if not hashes:
+                continue  # the voter took their vote back
+            voters += 1
+            last_vote_ms = max(last_vote_ms, vote_ms or 0)
+            who: dict[str, Any] = {"jid": voter}
+            if include_names:
+                who["name"] = get_sender_name(voter)
+            for h in hashes:
+                i = index.get(str(h).lower())
+                if i is None:
+                    unmatched += 1
+                    continue
+                tally[i]["votes"] += 1
+                tally[i]["voters"].append(who)
+    finally:
+        conn.close()
+
+    result: dict[str, Any] = {
+        "success": True,
+        "message_id": poll_id,
+        "chat_jid": poll_chat,
+        "question": question,
+        "multiple_choice": selectable != 1,
+        "created_by": creator,
+        "created_by_me": bool(is_from_me),
+        "created_at": created_at,
+        "options": tally,
+        "total_voters": voters,
+        "last_vote_at": (datetime.fromtimestamp(last_vote_ms / 1000).isoformat() if last_vote_ms else None),
+    }
+    if unmatched:
+        result["unmatched_selections"] = unmatched
+        result["message"] = (
+            f"{unmatched} selection(s) match no option of this poll; options added after the poll was created "
+            "are not tracked."
+        )
+    return result

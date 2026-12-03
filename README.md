@@ -384,7 +384,8 @@ Converted audio is sent through the same media-path confinement as
 
 #### `download_media`
 
-Download media from a received message.
+Download media from a received message. If WhatsApp's download link has expired, the bridge
+asks your phone to upload the file again and waits up to a minute (fork; see `FORK.md`).
 
 **Parameters:**
 
@@ -403,6 +404,13 @@ file or base64; any JPEG, PNG or WebP is cropped and converted for you),
 `update_community_groups`. Tool parameters, the bridge endpoints behind them
 (`/api/group/*`, `/api/community/*`, `/api/communities`, `/api/profile-picture`), their JSON
 shapes and what WhatsApp does not allow are documented in [`FORK.md`](./FORK.md).
+
+### Polls (fork)
+
+`create_poll` sends a poll (2 to 12 options, single or multiple choice) to a person or group;
+`dry_run=True` checks it without sending. `get_poll_results` counts the latest vote of
+everyone who voted, for polls you sent and polls others posted once the bridge has seen
+them. Details are in [`FORK.md`](./FORK.md#polls).
 
 ### Slow-send jobs (fork)
 

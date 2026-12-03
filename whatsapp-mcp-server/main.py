@@ -47,6 +47,9 @@ from whatsapp import (
     create_group as whatsapp_create_group,
 )
 from whatsapp import (
+    create_poll as whatsapp_create_poll,
+)
+from whatsapp import (
     download_media as whatsapp_download_media,
 )
 from whatsapp import (
@@ -66,6 +69,9 @@ from whatsapp import (
 )
 from whatsapp import (
     get_message_context as whatsapp_get_message_context,
+)
+from whatsapp import (
+    get_poll_results as whatsapp_get_poll_results,
 )
 from whatsapp import (
     get_profile_picture as whatsapp_get_profile_picture,
@@ -524,6 +530,51 @@ def send_audio_message(recipient: str, media_path: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+def create_poll(
+    recipient: str,
+    question: str,
+    options: list[str],
+    multiple_choice: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Send a WhatsApp poll to a person or a group.
+
+    Args:
+        recipient: A phone number with country code but no + or other symbols, or a JID
+                   (e.g. "123456789@s.whatsapp.net", or a group JID like "123456789@g.us")
+        question: The poll question
+        options: 2 to 12 answer options, each different
+        multiple_choice: False (default) lets each person pick one option; True lets them
+                         pick any number
+        dry_run: True checks the poll and the recipient without sending anything
+
+    Returns:
+        success, a status message, and the poll's message_id and chat_jid (use them with
+        get_poll_results). A dry run returns the same fields without a message_id.
+    """
+    return whatsapp_create_poll(recipient, question, options, multiple_choice, dry_run)
+
+
+@mcp.tool()
+def get_poll_results(message_id: str, chat_jid: str = "") -> dict[str, Any]:
+    """Get the current vote count of a WhatsApp poll.
+
+    Works for polls sent with create_poll and for polls others posted, once the bridge has seen
+    the poll. Each person's latest vote counts; a vote they took back is not counted. Polls
+    appear in list_messages as "[poll - Message ID: ... - Chat JID: ...]".
+
+    Args:
+        message_id: The poll's message ID
+        chat_jid: The chat the poll is in (only needed if the ID is ambiguous)
+
+    Returns:
+        The question, each option with its vote count and voters (JID and name), the number of
+        people who voted, and whether more than one option may be chosen.
+    """
+    return whatsapp_get_poll_results(message_id, chat_jid or None)
+
+
+@mcp.tool()
 def download_media(message_id: str, chat_jid: str) -> dict[str, Any]:
     """Download media from a WhatsApp message and get the local file path.
 
@@ -531,15 +582,19 @@ def download_media(message_id: str, chat_jid: str) -> dict[str, Any]:
         message_id: The ID of the message containing the media
         chat_jid: The JID of the chat containing the message
 
+    If WhatsApp's download link has expired, the bridge asks your phone to upload the file
+    again and waits up to a minute for it, so this can take a while. The phone must be online
+    and still have the file; on failure the message says why (for example NOT_FOUND when the
+    phone no longer has it).
+
     Returns:
         A dictionary containing success status, a status message, and the file path if successful
     """
-    file_path = whatsapp_download_media(message_id, chat_jid)
+    result = whatsapp_download_media(message_id, chat_jid)
 
-    if file_path:
-        return {"success": True, "message": "Media downloaded successfully", "file_path": file_path}
-    else:
-        return {"success": False, "message": "Failed to download media"}
+    if result.get("success"):
+        return {"success": True, "message": "Media downloaded successfully", "file_path": result["path"]}
+    return {"success": False, "message": result.get("message", "Failed to download media")}
 
 
 @mcp.tool()

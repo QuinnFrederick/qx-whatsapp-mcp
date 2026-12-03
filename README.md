@@ -50,7 +50,7 @@ don't have it.
 ### 1. Run the bridge and install the MCP server
 
 ```bash
-git clone -b feature/group-management https://github.com/QuinnFrederick/qx-whatsapp-mcp.git
+git clone https://github.com/QuinnFrederick/qx-whatsapp-mcp.git
 cd qx-whatsapp-mcp/whatsapp-bridge
 go run .
 ```

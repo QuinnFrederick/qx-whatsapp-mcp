@@ -15,7 +15,8 @@ Everything lives in new files so the diff against upstream stays small:
 | People list | `whatsapp-mcp-server/people.py` (+ `tests/test_people.py`) | none: MCP server only, tools in `main.py` |
 | Media retry | `whatsapp-bridge/media_retry.go` (+ `media_retry_test.go`) | `downloadMedia` falls back to it on a 403/404/410 (path and media-type helpers split out of it); one `registerMediaRetryRoutes(...)` line in `newRESTMux`; one `*events.MediaRetry` case in the event handler; two columns in `ensureMessageStoreSchema`; `download_media` in the MCP server waits 75s and returns the bridge's error text |
 | Polls | `whatsapp-bridge/polls.go` (+ `polls_test.go`) | one `registerPollRoutes(...)` line in `newRESTMux`; one `handlePollMessage` call in `handleMessage` and a poll branch in `handleHistorySync`; two new tables created from `ensureMessageStoreSchema`; a poll case in `applyChatEphemeralSettings`; `create_poll` and `get_poll_results` in the MCP server |
-| Bridge dependency | `golang.org/x/image` (Go team) | WebP decoding and image scaling for group pictures; v0.45.0 is the newest that builds with Go 1.25 |
+| Bridge dependency | `golang.org/x/image` (Go team) | WebP decoding and image scaling for group pictures (v0.48.0) |
+| whatsmeow version | `whatsapp-bridge/go.mod` | whatsmeow updated to the 2026-11-30 version (`189ca997a8a8`): from 1 December 2026 WhatsApp refused the older client version with `Client outdated (405)`. That whatsmeow needs Go 1.26, so the bridge and CI now build with Go 1.26 |
 | MCP tools | `whatsapp-mcp-server/main.py`, `whatsapp.py` (appended section) | tool definitions and bridge client functions |
 | Tests | `whatsapp-mcp-server/tests/test_groups.py`, `test_send_jobs.py` | + five rows in `test_bridge_auth.py` |
 

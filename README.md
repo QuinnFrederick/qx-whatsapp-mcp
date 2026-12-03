@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![Go 1.25+](https://img.shields.io/badge/go-1.25+-00ADD8.svg)](https://go.dev/)
+[![Go 1.26+](https://img.shields.io/badge/go-1.26+-00ADD8.svg)](https://go.dev/)
 
 A Model Context Protocol (MCP) server for WhatsApp, enabling Claude to read and send WhatsApp messages.
 
@@ -35,12 +35,14 @@ A Model Context Protocol (MCP) server for WhatsApp, enabling Claude to read and 
 - **Call History**: Capture incoming voice/video calls into a local SQLite table (live, 1:1 and group)
 - **Slow-send jobs (fork)**: Send one personal message to each of up to 100 people in the background, paced 45–90 s apart with breaks, resumable and never double-sent
 - **People list (fork)**: A private, encrypted list of people (flavour, place, tags) and events (invited, joined, attended) to choose invitees from
+- **Media retry (fork)**: Download old media whose WhatsApp link has expired, by asking your phone to upload it again
+- **Polls (fork)**: Send single- or multiple-choice polls to people and groups, and count the votes
 - **Webhook Integration**: Forward incoming messages to external services
 - **Local Storage**: All messages stored locally in SQLite - only sent to Claude when you allow it
 
 ## Getting started
 
-You need git, Go 1.25+, [uv](https://docs.astral.sh/uv/), a C compiler (the SQLite driver
+You need git, Go 1.26+, [uv](https://docs.astral.sh/uv/), a C compiler (the SQLite driver
 uses cgo: Xcode Command Line Tools on macOS, `build-essential` on Debian/Ubuntu) and Claude
 Code or Claude Desktop. FFmpeg is optional (voice notes). uv fetches Python 3.11+ if you
 don't have it.
@@ -164,7 +166,8 @@ Then try "List my WhatsApp communities and their groups."
 - **The QR code is garbled.** It is drawn with Unicode block characters: widen the terminal or
   shrink the font.
 - **`Client outdated` or HTTP 405 while pairing.** WhatsApp raised its minimum client version:
-  `git pull`, then `go run .` again.
+  `git pull`, then `go run .` again. The same error can stop an already linked bridge from
+  connecting; see [Authentication Issues](#authentication-issues).
 - **`cgo: C compiler "gcc" not found` or `go-sqlite3 requires cgo`.** Install a C compiler (see
   the start of this section; on Windows see [Windows](#windows)).
 - **Claude doesn't list the WhatsApp tools.** Check the paths are absolute (including `uv` for
@@ -901,6 +904,15 @@ cd whatsapp-bridge
 golangci-lint run
 ```
 
+The bridge targets Go 1.26, so golangci-lint has to be built with Go 1.26: a binary built
+with an older Go refuses to lint it, and v2.7.1 built with Go 1.27 fails to type-check. CI
+builds the pinned v2.7.1 from source with Go 1.26. To do the same locally:
+
+```bash
+cd whatsapp-bridge
+GOFLAGS=-mod=mod GOTOOLCHAIN=go1.26.0 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.7.1 run
+```
+
 ### Building
 
 ```bash
@@ -928,6 +940,14 @@ are documented in [docs/RELEASING.md](docs/RELEASING.md).
   release and rebuild the bridge. WhatsApp periodically raises the minimum
   supported linked-device client version, which can make older whatsmeow builds
   fail before pairing completes.
+- **A linked bridge stops connecting with `Client outdated (405)`**: The bridge
+  log shows `Client outdated (405) connect failure` on every attempt and sends
+  fail with `Not connected to WhatsApp`. The session is still linked: update and
+  rebuild the bridge as above and restart it; there is no need to re-pair. On a
+  checkout of your own, `go get go.mau.fi/whatsmeow@latest && go mod tidy` in
+  `whatsapp-bridge/` picks up whatsmeow's newer client version. Messages that
+  arrived in the meantime sync once it reconnects; sends that failed are not
+  retried.
 - **QR Code Not Displaying**: Restart the bridge. Check terminal QR code support.
 - **Device Limit Reached**: Remove a linked device from WhatsApp Settings > Linked Devices.
 - **No Messages Loading**: Initial sync can take several minutes for large chat histories.
